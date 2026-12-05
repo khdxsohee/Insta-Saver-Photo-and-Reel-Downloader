@@ -1,0 +1,39 @@
+#igdl-btn {
+  position: fixed;
+  z-index: 2147483647;
+  width: 40px;
+  height: 40px;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: #ffffff;
+  color: #111;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s ease, opacity 0.12s ease;
+}
+#igdl-btn:hover {
+  transform: scale(1.1);
+}
+#igdl-btn svg {
+  width: 20px;
+  height: 20px;
+}
+
+#igdl-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 30px;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  background: rgba(18, 18, 18, 0.92);
+  color: #fff;
+  font: 13px/1.4 -apple-system, system-ui, sans-serif;
+  padding: 10px 18px;
+  border-radius: 999px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+}
