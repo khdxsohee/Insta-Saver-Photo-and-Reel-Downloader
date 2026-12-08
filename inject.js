@@ -1,16 +1,22 @@
-// ===== MAIN world script v1.3 — network capture + internal API + embed fallback =====
+// ===== MAIN world script v1.4 — network capture + API + embed + page fallback =====
 (() => {
   console.log("[InstaSaver] hooks installed ✅");
 
   const videos = new Map();
   let lastVideoUrl = null;
   let lastVideoAt = 0;
+  let apiCooldownUntil = 0; // 429 ke baad thodi der API calls rok do
 
   function pickBest(list) {
     return (list || []).slice().sort((a, b) => (b.width || 0) - (a.width || 0))[0];
   }
 
-  /* ---------- 1) Network capture (jaise pehle tha) ---------- */
+  function cacheSet(code, url) {
+    if (videos.size > 50) videos.delete(videos.keys().next().value);
+    videos.set(code, url);
+  }
+
+  /* ---------- 1) Network capture ---------- */
   function scan(obj, depth) {
     if (!obj || typeof obj !== "object" || depth > 30) return;
     if (Array.isArray(obj)) {
@@ -22,13 +28,13 @@
     if (obj.video_versions) {
       const best = pickBest(obj.video_versions);
       if (best && best.url) {
-        if (code) videos.set(code, best.url);
+        if (code) cacheSet(code, best.url);
         lastVideoUrl = best.url;
         lastVideoAt = Date.now();
       }
     }
     if (typeof obj.video_url === "string" && obj.video_url.startsWith("http")) {
-      if (code) videos.set(code, obj.video_url);
+      if (code) cacheSet(code, obj.video_url);
       lastVideoUrl = obj.video_url;
       lastVideoAt = Date.now();
     }
@@ -73,7 +79,7 @@
     return origSend.apply(this, args);
   };
 
-  /* ---------- 2) Instagram internal API (★ naya — sab se reliable) ---------- */
+  /* ---------- 2) Instagram internal API ---------- */
   function shortcodeToMediaId(code) {
     const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let id = 0n;
@@ -91,6 +97,7 @@
   }
 
   async function fetchViaApi(code) {
+    if (Date.now() < apiCooldownUntil) return null;
     const mediaId = shortcodeToMediaId(code);
     if (!mediaId) return null;
     try {
@@ -107,21 +114,36 @@
         signal: ctrl.signal
       });
       clearTimeout(timer);
+
+      // ★ Rate-limit / auth fail — cooldown, warna har agla call bhi fail hoga
+      if (res.status === 429) {
+        apiCooldownUntil = Date.now() + 60 * 1000;
+        console.log("[InstaSaver] API 429 — 60s cooldown ⏳");
+        return null;
+      }
+      if (res.status === 401 || res.status === 403) {
+        apiCooldownUntil = Date.now() + 30 * 1000;
+        console.log("[InstaSaver] API", res.status, "— 30s cooldown");
+        return null;
+      }
       if (!res.ok) {
         console.log("[InstaSaver] API status:", res.status);
         return null;
       }
-      const text = await res.text();
-      handleText(text); // scan() khud video_versions pakar lega
 
-      // Extra guarantee: seedha items[0] se nikalo
+      const text = await res.text();
+      handleText(text);
       try {
         const j = JSON.parse(text);
+        if (j.message && /wait|few minutes|rate/i.test(j.message)) {
+          apiCooldownUntil = Date.now() + 60 * 1000;
+          return null;
+        }
         const item = j.items && j.items[0];
         if (item) {
           const best = pickBest(item.video_versions);
           if (best && best.url) {
-            videos.set(code, best.url);
+            cacheSet(code, best.url);
             lastVideoUrl = best.url;
             lastVideoAt = Date.now();
           }
@@ -196,21 +218,71 @@
     return null;
   }
 
+  /* ---------- 4) ★ Post page ka fresh HTML (reload jaisa effect) ---------- */
+  // Reload par isliye chalti hai ke fresh HTML mein media JSON hota hai —
+  // hum wohi HTML fetch kar ke video_url nikaal lete hain.
+  async function fetchViaPage(code, typeHint) {
+    const types = [];
+    if (typeHint) types.push(typeHint);
+    for (const t of ["reel", "p"]) if (!types.includes(t)) types.push(t);
+
+    for (const t of types) {
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 8000);
+        const res = await fetch(`https://www.instagram.com/${t}/${code}/`, {
+          credentials: "include",
+          headers: { "accept": "text/html,*/*" },
+          signal: ctrl.signal
+        });
+        clearTimeout(timer);
+        if (!res.ok) continue;
+        const html = await res.text();
+        const v = parseEmbed(html); // og:video + video_url regexes kaafi hain
+        if (v) {
+          console.log("[InstaSaver] Page HTML se link mil gaya ✅");
+          return v;
+        }
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  /* ---------- Codes resolve ---------- */
+  async function resolveVideo(codes, typeHint) {
+    for (const code of codes) {
+      const cached = videos.get(code);
+      if (cached) return cached;
+    }
+    for (const code of codes) {
+      let v = await fetchViaApi(code);
+      if (!v) v = await fetchViaEmbed(code, typeHint);
+      if (!v) v = await fetchViaPage(code, typeHint);
+      if (v) {
+        cacheSet(code, v);
+        lastVideoUrl = v;
+        lastVideoAt = Date.now();
+        return v;
+      }
+    }
+    return null;
+  }
+
   /* ---------- content.js ki queries ---------- */
   window.addEventListener("message", async (e) => {
     const d = e.data;
     if (!d || d.source !== "igdl-query") return;
 
-    let video = d.shortcode ? videos.get(d.shortcode) || null : null;
+    const codes = Array.isArray(d.codes) ? d.codes.filter(Boolean) : [];
 
-    if (!video && d.deep && d.shortcode) {
-      // 1) Internal API — instant, bina reel load kiye
-      video = await fetchViaApi(d.shortcode);
-      // 2) Embed page fallback
-      if (!video) {
-        video = await fetchViaEmbed(d.shortcode, d.typeHint);
-      }
-      if (video) videos.set(d.shortcode, video);
+    let video = null;
+    for (const c of codes) {
+      const cached = videos.get(c);
+      if (cached) { video = cached; break; }
+    }
+
+    if (!video && d.deep && codes.length) {
+      video = await resolveVideo(codes, d.typeHint);
     }
 
     // Aakhri fallback: /reels page par last captured video
@@ -218,6 +290,11 @@
       video = lastVideoUrl;
     }
 
-    window.postMessage({ source: "igdl-response", id: d.id, video }, "*");
+    window.postMessage({
+      source: "igdl-response",
+      id: d.id,
+      video,
+      limited: Date.now() < apiCooldownUntil
+    }, "*");
   });
 })();

@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Insta Saver – Photo & Reel Downloader",
+  "version": "1.1.0",
+  "description": "Instagram photos aur reels par hover icon — click karke download karein.",
+  "permissions": ["downloads"],
+  "host_permissions": ["*://*.instagram.com/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["*://www.instagram.com/*"],
+      "js": ["bridge.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://www.instagram.com/*"],
+      "js": ["content.js"],
+      "css": ["content.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["inject.js"],
+      "matches": ["*://www.instagram.com/*"]
+    }
+  ]
+}
